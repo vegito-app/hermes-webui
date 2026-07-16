@@ -165,6 +165,16 @@ def _resolve_oidc_config() -> dict[str, Any]:
         env_value = os.getenv(env_name)
         return env_value if env_value is not None else raw.get(name)
 
+    def pick_bool(name: str, env_name: str, default: bool = False) -> bool:
+        value = pick(name, env_name)
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in {
+            "1", "true", "yes", "on",
+        }
+
     scopes = _normalize_scopes(pick("scopes", "HERMES_WEBUI_OIDC_SCOPES"))
     allow_values = _normalize_allow_values(
         pick("allow_values", "HERMES_WEBUI_OIDC_ALLOW_VALUES")
@@ -177,6 +187,11 @@ def _resolve_oidc_config() -> dict[str, Any]:
         "scopes": scopes,
         "allow_claim": str(pick("allow_claim", "HERMES_WEBUI_OIDC_ALLOW_CLAIM") or "").strip(),
         "allow_values": allow_values,
+        "allow_private_endpoints": pick_bool(
+            "allow_private_endpoints",
+            "HERMES_WEBUI_OIDC_ALLOW_PRIVATE_ENDPOINTS",
+            False,
+        ),
     }
 
 
@@ -344,7 +359,10 @@ def _cache_put(
 
 
 def _fetch_json(url: str) -> dict[str, Any]:
-    _validate_outbound_oidc_url(url)
+    _validate_outbound_oidc_url(
+        url,
+        allow_private_endpoints=_resolve_oidc_config()["allow_private_endpoints"],
+    )
     req = urllib.request.Request(
         url,
         headers={"Accept": "application/json"},
@@ -363,7 +381,10 @@ def _fetch_json(url: str) -> dict[str, Any]:
 
 
 def _post_form_json(url: str, form_data: dict[str, Any]) -> dict[str, Any]:
-    _validate_outbound_oidc_url(url)
+    _validate_outbound_oidc_url(
+        url,
+        allow_private_endpoints=_resolve_oidc_config()["allow_private_endpoints"],
+    )
     body = urllib.parse.urlencode(form_data).encode("utf-8")
     req = urllib.request.Request(
         url,
@@ -391,7 +412,11 @@ def _oidc_opener() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(_NoRedirect)
 
 
-def _validate_outbound_oidc_url(url: str) -> None:
+def _validate_outbound_oidc_url(
+    url: str,
+    *,
+    allow_private_endpoints: bool = False,
+) -> None:
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https":
         raise OIDCAuthError("OIDC endpoint URLs must use https", status_code=502)
@@ -400,7 +425,10 @@ def _validate_outbound_oidc_url(url: str) -> None:
     hostname = str(parsed.hostname or "").strip()
     if not hostname:
         raise OIDCAuthError("OIDC endpoint URL was missing a hostname", status_code=502)
-    if _is_disallowed_oidc_host(hostname):
+    if (
+        not allow_private_endpoints
+        and _is_disallowed_oidc_host(hostname)
+    ):
         raise OIDCAuthError(
             "OIDC endpoint URLs must not target private or local addresses",
             status_code=502,
